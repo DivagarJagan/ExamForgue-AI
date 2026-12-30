@@ -18,7 +18,9 @@ class Settings(BaseSettings):
     uploads_dir: str = "./data/uploads"
     exports_dir: str = "./data/exports"
     max_upload_size_bytes: int = 100 * 1024 * 1024  # 100 MB
-    cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
+    cors_origins: str = (
+        "https://examforgue-ai-1ra1.onrender.com,http://localhost:5173,http://127.0.0.1:5173"
+    )
     enable_synthetic_seed: bool = True
     log_level: str = "INFO"
 
@@ -36,7 +38,16 @@ class Settings(BaseSettings):
 
     @property
     def cors_origin_list(self) -> List[str]:
-        return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+        origins = [
+            origin.strip().rstrip("/")
+            for origin in self.cors_origins.split(",")
+            if origin.strip()
+        ]
+        # Ensure the live Render frontend origin is always permitted even if an older env var overrides defaults.
+        required = "https://examforgue-ai-1ra1.onrender.com"
+        if required not in origins and "*" not in origins:
+            origins.append(required)
+        return origins
 
     @property
     def _backend_root(self) -> Path:

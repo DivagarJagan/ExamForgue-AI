@@ -254,3 +254,16 @@ def test_either_or_internal_choice_generation_and_validation():
         mark_check = next(c for c in val_res.json()["checks"] if c["id"] == "val-marks")
         assert mark_check["passed"] is True, mark_check["detail"]
 
+
+def test_cors_allows_deployed_frontend():
+    with TestClient(app) as client:
+        res = client.options(
+            "/api/v1/health",
+            headers={
+                "Origin": "https://examforgue-ai-1ra1.onrender.com",
+                "Access-Control-Request-Method": "GET",
+            },
+        )
+        assert res.status_code == 200
+        assert res.headers.get("access-control-allow-origin") == "https://examforgue-ai-1ra1.onrender.com"
+
