@@ -1,11 +1,26 @@
-# ExamForge AI (v1.0 — All Stages Complete)
+# ExamForge AI
 
-An intelligent, offline-first academic SaaS platform for course document ingestion, blueprint-driven question paper generation, rubric validation, targeted auto-repair, and multi-format export. Built with **100% free, open-source technologies**: **React + Vite + TypeScript + Tailwind CSS + Recharts + Lucide React** and **Python FastAPI + SQLite**.
+An intelligent, offline-first academic SaaS platform for course document ingestion, blueprint-driven question paper generation, rubric validation, targeted auto-repair, and multi-format export. Built with **100% free, open-source technologies**: **React + Vite + TypeScript + Tailwind CSS + Lucide React** and **Python FastAPI + SQLite**.
 
-> **Zero-Cost Local Execution**
-> - Document parsing (`pypdf`, `python-docx`, `python-pptx`), chunking, local source-grounded question generation, quality validation, auto-repair, and PDF/DOCX/JSON/CSV rendering (`reportlab`, `python-docx`) all run locally.
-> - **Optional Gemini adapter** (`GEMINI_INTEGRATION_ENABLED=false` by default) is cleanly isolated in `backend/app/services/llm_provider.py`; no API keys are required or bundled.
-> - Preloaded CS-301 demo records remain clearly tagged with `is_synthetic: true`.
+## Live Deployment
+
+- **Frontend (Web App):** https://examforgue-ai-1ra1.onrender.com/
+- **Backend API:** https://examforgue-ai.onrender.com
+- **API Health Check:** https://examforgue-ai.onrender.com/api/v1/health
+- **Interactive API Docs:** https://examforgue-ai.onrender.com/docs
+
+> **Hackathon Demo Note:** Hosted on Render's free tier. If the backend is asleep after inactivity, open the health check link once and wait ~30–60 seconds for it to wake up.
+
+---
+
+## Key Features
+
+- **Unified Upload & Download Page:** Upload course syllabi, lecture notes, or question banks (`PDF`, `DOCX` including embedded tables, `PPTX`, `TXT` up to `100 MB`), generate papers, and download instantly from one screen.
+- **Automatic Subject & Course Detection:** Reads uploaded file names and content to detect the subject name and prevent mixing unrelated subjects.
+- **Either/Or (`a`/`b`) Internal Choice:** Supports compulsory sections and paired `a) / (OR) / b)` optional questions with accurate non-double-counted mark reconciliation.
+- **Built-in Quality Assurance:** Validates mark totals, near-duplicate similarity (Jaccard + Cosine), source grounding, and Bloom's Taxonomy balance—plus one-click **Suggest Fix** and **Auto-Repair**.
+- **Clean Official Exports:** Downloads print-ready **PDF**, editable **Word (DOCX)**, **JSON**, and **CSV** with centered institution headers, two-column exam details (`Date / Time` left, `Max. Marks / Course Code` right), centered `PART A / B / C` and `(OR)` labels, flush right-aligned marks, and clean subject-based filenames.
+- **Zero-Cost & Private:** Runs completely locally with SQLite and zero mandatory paid APIs (optional Gemini adapter isolated in `backend/app/services/llm_provider.py`).
 
 ---
 
@@ -20,63 +35,40 @@ D:\ExamForge
 │   ├── requirements.txt
 │   ├── pytest.ini
 │   ├── app/
-│   │   ├── config.py             # Pydantic settings (db, uploads, exports, optional LLM)
+│   │   ├── config.py             # Pydantic settings (db, uploads, exports, 100 MB limit)
 │   │   ├── database.py           # SQLite schema v3.0.0 + safe migrations + health probe
 │   │   ├── main.py               # FastAPI app factory, CORS, lifespan seeding
 │   │   ├── schemas.py            # Strict request/response contracts
 │   │   ├── seed.py               # Clearly labeled synthetic CS-301 seed data
 │   │   ├── services/
-│   │   │   ├── text_utils.py     # Tokenization, Jaccard/cosine similarity, grounding
-│   │   │   ├── document_parser.py# PDF/DOCX/PPTX/TXT extraction & page/slide chunking
-│   │   │   ├── generator.py      # Local source-grounded question generator
-│   │   │   ├── validator.py      # Marks, duplicates, grounding, Bloom alignment engine
-│   │   │   ├── repairer.py       # Candidate suggestion + auto-repair & re-validation loop
-│   │   │   ├── exporter.py       # ReportLab PDF, python-docx DOCX, JSON, CSV renderers
-│   │   │   └── llm_provider.py   # Optional Gemini configuration status adapter
-│   │   └── routers/
-│   │       ├── health.py         # GET /health & /api/v1/health
-│   │       ├── documents.py      # GET/POST/GET detail/DELETE
-│   │       ├── blueprints.py     # GET/POST/PUT
-│   │       ├── papers.py         # GET/GET detail/PATCH question
-│   │       ├── generation.py     # POST/GET job
-│   │       ├── validation.py     # POST/GET report/GET history
-│   │       ├── repair.py         # POST repair/POST suggest/GET history
-│   │       └── export.py         # GET/POST/GET download/DELETE
+│   │   │   ├── text_utils.py     # Tokenization, similarity, grounding, either/or helpers
+│   │   │   ├── subject_detector.py # Automatic subject & course code detection
+│   │   │   ├── document_parser.py# PDF/DOCX (text + tables)/PPTX/TXT extraction
+│   │   │   ├── generator.py      # Source-grounded generator with Either/Or support
+│   │   │   ├── validator.py      # Marks, duplicates, grounding, Bloom checks
+│   │   │   ├── repairer.py       # Candidate suggestion + auto-repair loop
+│   │   │   ├── exporter.py       # Official PDF, DOCX, JSON, CSV renderers
+│   │   │   └── llm_provider.py   # Optional Gemini status adapter (disabled by default)
+│   │   └── routers/              # health, documents, blueprints, papers, generation, validation, repair, export
 │   └── tests/
-│       └── test_api.py           # Full end-to-end pytest lifecycle suite
+│       └── test_api.py           # End-to-end pytest lifecycle suite (4/4 passing)
 └── frontend/
     ├── package.json
-    ├── vite.config.ts            # Code-split vendor, charts, and icons bundles
+    ├── vite.config.ts
     ├── tailwind.config.js
     └── src/
-        ├── config/               # Typed env & navigation metadata
-        ├── data/syntheticData.ts # Fallback demo data
+        ├── config/               # Env & 3-view navigation config
+        ├── data/syntheticData.ts # Fallback demo records
         ├── services/api.ts       # Typed API client & download helpers
         ├── types/domain.ts       # Strict TypeScript interfaces
         ├── utils/                # Validation, formatting, feedback helpers
         ├── components/           # Layout shell & restrained UI primitives
-        └── pages/                # Dashboard, Documents, Blueprint, Studio, Analytics, Export
+        └── pages/                # Dashboard (Overview), Workspace (Upload & Download), Paper Preview
 ```
 
 ---
 
-## API Contract Matrix (All Implemented)
-
-| Endpoint | Methods | Status | Description |
-| --- | --- | --- | --- |
-| `/health` & `/api/v1/health` | `GET` | **Live (200)** | Service metadata, active engine, SQLite table counts, endpoint matrix |
-| `/api/v1/documents` | `GET`, `POST` | **Live (200/201)** | Lists docs; multipart PDF/DOCX/PPTX/TXT parsing & chunk persistence |
-| `/api/v1/documents/{id}` | `GET`, `DELETE` | **Live (200)** | Inspects extracted chunks or deletes document, chunks, and file |
-| `/api/v1/blueprints` | `GET`, `POST`, `PUT` | **Live (200/201)** | SQLite persistence for sections, topic weights, and Bloom targets |
-| `/api/v1/papers` | `GET`, `PATCH` | **Live (200)** | Lists papers, loads details, and persists individual question edits |
-| `/api/v1/generation` | `POST`, `GET` | **Live (201/200)** | Generates cited exam papers from SQLite chunks locally |
-| `/api/v1/validation` | `POST`, `GET` | **Live (201/200)** | Runs mark sum, duplicate, grounding, and Bloom checks + history |
-| `/api/v1/repair` | `POST`, `GET` | **Live (200)** | Suggests replacements, repairs flagged items, logs audit trail, re-validates |
-| `/api/v1/export` | `GET`, `POST`, `DELETE` | **Live (200/201)** | Renders & serves downloadable PDF, DOCX, JSON, and CSV bundles |
-
----
-
-## Windows PowerShell Setup Instructions
+## Local Setup (Windows PowerShell)
 
 ### 1. Environment Configuration (optional)
 
@@ -85,7 +77,7 @@ Set-Location D:\ExamForge
 Copy-Item .env.example .env
 ```
 
-### 2. Backend Setup (FastAPI + SQLite)
+### 2. Backend (FastAPI + SQLite)
 
 ```powershell
 Set-Location D:\ExamForge\backend
@@ -96,15 +88,13 @@ pytest -v
 uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
-Verify health in a second PowerShell terminal:
+Verify health:
 
 ```powershell
 Invoke-RestMethod -Uri http://127.0.0.1:8000/api/v1/health | ConvertTo-Json -Depth 5
 ```
 
-Interactive OpenAPI docs: `http://127.0.0.1:8000/docs`
-
-### 3. Frontend Setup (React + Vite + TypeScript)
+### 3. Frontend (React + Vite + TypeScript)
 
 ```powershell
 Set-Location D:\ExamForge\frontend
@@ -116,3 +106,10 @@ npm run dev
 ```
 
 Open `http://127.0.0.1:5173` in your browser.
+
+---
+
+## Render Deployment Configuration
+
+- **Backend (Web Service):** Root `backend`, Build `pip install -r requirements.txt`, Start `uvicorn app.main:app --host 0.0.0.0 --port $PORT`, Env `CORS_ORIGINS=https://examforgue-ai-1ra1.onrender.com,http://localhost:5173`.
+- **Frontend (Static Site):** Root `frontend`, Build `npm install && npm run build`, Publish `dist`, Env `VITE_API_BASE_URL=https://examforgue-ai.onrender.com`.
