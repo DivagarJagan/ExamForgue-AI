@@ -81,7 +81,7 @@ export const INITIAL_SYNTHETIC_BLUEPRINT: ExamBlueprint = {
     {
       id: 'sec-a',
       label: 'Section A',
-      format: 'MCQ',
+      format: 'Short Answer',
       questionCount: 10,
       marksPerQuestion: 2,
       choicePolicy: 'Compulsory',

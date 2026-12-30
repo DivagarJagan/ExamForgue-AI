@@ -17,7 +17,7 @@ from reportlab.lib import colors
 from reportlab.lib.pagesizes import letter
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import inch
-from reportlab.platypus import HRFlowable, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+from reportlab.platypus import HRFlowable, KeepTogether, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
 from app.config import get_settings
 from app.database import get_db_connection
@@ -245,14 +245,12 @@ def _render_pdf(
 
     current_section = None
     prev_number = ""
+    pending_section_heading: Optional[Paragraph] = None
     for q in questions:
         if q["section_label"] != current_section:
             current_section = q["section_label"]
             prev_number = ""
-            # Compute section marks for crisp header (e.g., PART A)
-            story.append(Paragraph(current_section.upper(), section_style))
-        elif is_or_followup(prev_number, q["number"]):
-            story.append(Paragraph("(OR)", or_style))
+            pending_section_heading = Paragraph(current_section.upper(), section_style)
 
         body_html = q["prompt"]
         if q["options_json"]:
@@ -281,7 +279,14 @@ def _render_pdf(
                 ]
             )
         )
-        story.append(row_tbl)
+
+        if pending_section_heading is not None:
+            story.append(KeepTogether([pending_section_heading, row_tbl]))
+            pending_section_heading = None
+        elif is_or_followup(prev_number, q["number"]):
+            story.append(KeepTogether([Paragraph("(OR)", or_style), row_tbl]))
+        else:
+            story.append(row_tbl)
         prev_number = q["number"]
 
     doc.build(story)
@@ -386,6 +391,7 @@ def _render_docx(
             sec_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
             sec_p.paragraph_format.space_before = Pt(12)
             sec_p.paragraph_format.space_after = Pt(6)
+            sec_p.paragraph_format.keep_with_next = True
             sr = sec_p.add_run(current_section.upper())
             sr.bold = True
             sr.font.name = "Times New Roman"

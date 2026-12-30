@@ -69,6 +69,13 @@ const CHOICE_POLICIES: BlueprintSection['choicePolicy'][] = [
   'Answer any N-2',
 ];
 
+const QUESTION_FORMATS: Array<{ value: BlueprintSection['format']; label: string }> = [
+  { value: 'Short Answer', label: 'Short Answer (2m)' },
+  { value: 'Long Answer', label: 'Descriptive' },
+  { value: 'Case Study', label: 'Scenario-based' },
+  { value: 'MCQ', label: 'MCQ (1m only)' },
+];
+
 const EXPORT_BUTTONS: Array<{ id: ExportProfile['id']; label: string }> = [
   { id: 'pdf', label: 'PDF' },
   { id: 'docx', label: 'Word (DOCX)' },
@@ -683,6 +690,7 @@ export function WorkspacePage({
                 <thead className="border-b border-line bg-subtle/50 text-[10px] font-semibold uppercase tracking-[0.04em] text-ink-muted">
                   <tr>
                     <th className="px-3 py-2">Section</th>
+                    <th className="px-3 py-2">Style</th>
                     <th className="px-3 py-2">Questions</th>
                     <th className="px-3 py-2">Marks ea.</th>
                     <th className="px-3 py-2">Choice Policy</th>
@@ -700,6 +708,23 @@ export function WorkspacePage({
                           onChange={(e) => updateSection(sec.id, { label: e.target.value })}
                           className="h-8 w-24 rounded border border-line-strong bg-canvas px-2 text-xs text-ink"
                         />
+                      </td>
+                      <td className="px-3 py-2">
+                        <select
+                          value={sec.format}
+                          onChange={(e) =>
+                            updateSection(sec.id, {
+                              format: e.target.value as BlueprintSection['format'],
+                            })
+                          }
+                          className="h-8 rounded border border-line-strong bg-canvas px-2 text-xs text-ink"
+                        >
+                          {QUESTION_FORMATS.map((fmt) => (
+                            <option key={fmt.value} value={fmt.value}>
+                              {fmt.label}
+                            </option>
+                          ))}
+                        </select>
                       </td>
                       <td className="px-3 py-2">
                         <input

@@ -204,7 +204,7 @@ SYNTHETIC_BLUEPRINT_SPEC = {
         {
             "id": "sec-a",
             "label": "Section A",
-            "format": "MCQ",
+            "format": "Short Answer",
             "questionCount": 10,
             "marksPerQuestion": 2,
             "choicePolicy": "Compulsory",

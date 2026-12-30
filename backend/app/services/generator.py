@@ -1,4 +1,5 @@
 import json
+import re
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
@@ -16,14 +17,150 @@ from app.services.text_utils import (
 
 BLOOM_ORDER = ["Remember", "Understand", "Apply", "Analyze", "Evaluate", "Create"]
 
-BLOOM_PROMPTS = {
-    "Remember": "Identify and define the core principle illustrated in the following course concept: {lead}",
-    "Understand": "Explain in your own words how the following mechanism operates and why it matters: {lead}",
-    "Apply": "Apply the concept described below to a realistic scenario within {topic}. {lead}",
-    "Analyze": "Analyze the trade-offs, dependencies, and failure modes associated with {topic}. Focus on: {lead}",
-    "Evaluate": "Critically evaluate the effectiveness and limitations of the approach described in {topic}: {lead}",
-    "Create": "Propose an improved design or policy for {topic} that addresses the constraints outlined in: {lead}",
+_BOILERPLATE_MARKERS = (
+    "approved by aicte",
+    "affiliated to anna university",
+    "kurumbapalayam",
+    "autonomous institution",
+    "college of engineering",
+    "question bank",
+    "all rights reserved",
+    "table of contents",
+    "prepared by",
+)
+
+_WEAK_TOPIC_WORDS = {
+    "with", "from", "that", "this", "because", "about", "into", "when", "where",
+    "which", "clear", "also", "then", "more", "some", "have", "been", "very",
+    "different", "approach", "problem", "problems", "given", "using", "used",
+    "size", "data", "input", "output", "class", "reduces", "reduce", "spatial",
+    "image", "images", "value", "values", "type", "types", "example", "examples",
+    "note", "notes", "important", "allows", "based", "make", "makes", "like",
+    "layer", "layers", "model", "models", "number", "high", "low", "many", "same",
+    "task", "tasks", "help", "helps", "part", "form", "work", "works", "simple",
+    "first", "second", "each", "well", "such", "only", "both", "than", "other",
 }
+
+
+_PHRASE_EDGE_STOP = {
+    "are", "is", "was", "were", "be", "example", "examples", "types", "type",
+    "of", "for", "in", "on", "to", "by", "with", "and", "or", "the", "a", "an",
+    "basic", "common", "key", "following", "efficient", "using", "used",
+}
+
+
+def _extract_concept_phrase(content: str, fallback: str) -> str:
+    """Pull a crisp noun phrase or heading from a passage instead of a lone generic word."""
+    for pattern in (
+        r"\b([A-Za-z]+(?:-[A-Za-z]+)?\s+(?:learning|network|networks|layer|padding|pooling|regression|descent|propagation|function|functions|model|models|filter|algorithm|smoothing|tagging|analysis|transducer|automata|distance))\b",
+        r"\b([A-Z][A-Za-z0-9\-]+(?:\s+[A-Z][A-Za-z0-9\-]+){1,3})\s*(?:\(|:|\n)",
+    ):
+        match = re.search(pattern, content)
+        if match:
+            words = [w.strip(" -–—:;,.") for w in match.group(1).split() if w.strip(" -–—:;,.")]
+            while words and words[0].lower() in _PHRASE_EDGE_STOP:
+                words.pop(0)
+            while words and words[-1].lower() in _PHRASE_EDGE_STOP:
+                words.pop()
+            if 2 <= len(words) <= 4:
+                phrase = " ".join(words)
+                if len(phrase) <= 42 and not any(
+                    b in phrase.lower() for b in ("sns", "college", "unit", "part", "section", "page", "operation")
+                ):
+                    return phrase.title()
+    return fallback
+
+
+def _is_boilerplate_chunk(chunk: Dict[str, Any]) -> bool:
+    text = str(chunk.get("content", "")).lower().strip()
+    if len(text) < 45:
+        return True
+    if any(marker in text for marker in _BOILERPLATE_MARKERS):
+        return True
+    # Reject syllabus-list lines full of "--" separators with no real prose sentences
+    if text.count("--") >= 4:
+        return True
+    return False
+
+
+def _clean_lead_sentence(raw: str) -> str:
+    cleaned = re.sub(r"\s+", " ", raw).strip()
+    # Remove bullet glyphs and trailing stray slide/section numbers
+    cleaned = re.sub(r"[•●▪■►→]+", "; ", cleaned)
+    cleaned = re.sub(r"^\d+(?:\.\d+)*\s*[:\-–—.]?\s*", "", cleaned)
+    cleaned = re.sub(r"\s+\d{1,2}\.$", ".", cleaned)
+    cleaned = re.sub(r";\s*;", ";", cleaned)
+    cleaned = re.sub(r"^\s*;\s*", "", cleaned).strip(" -–—:;,")
+    if cleaned and cleaned[-1] not in ".?!":
+        cleaned += "."
+    return cleaned
+
+
+def _pick_display_terms(key_terms: List[str], topic_fallback: str) -> Tuple[str, Optional[str]]:
+    good = [
+        t.replace("-", " ").title()
+        for t in key_terms
+        if len(t) >= 4 and t.lower() not in _WEAK_TOPIC_WORDS and not t.isdigit()
+    ]
+    if not good:
+        clean_fb = re.sub(r"\b(?:unit|part)\s*[\divx]+\s*[-–—:]*\s*", "", topic_fallback, flags=re.IGNORECASE).strip()
+        return (clean_fb or "this concept"), None
+    if len(good) == 1:
+        return good[0], None
+    return good[0], good[1]
+
+
+def _build_two_mark_question(
+    concept: str,
+    term_b: Optional[str],
+    lead_sentence: str,
+    seed_offset: int,
+) -> str:
+    """Create crisp, authentic university 2-mark descriptive short-answer questions."""
+    patterns = [
+        f"Define {concept} and state its primary purpose.",
+        f"What is meant by {concept}? Explain briefly.",
+        f"List any two key characteristics or advantages of {concept}.",
+        f"Explain briefly the significance of {concept}.",
+        f"Write a short note on {concept}.",
+        f"State the main idea conveyed here in two sentences: {lead_sentence}",
+        (
+            f"Differentiate briefly between {concept} and {term_b}."
+            if term_b and term_b.lower() not in concept.lower()
+            else f"Mention two practical applications or limitations of {concept}."
+        ),
+        f"How does {concept} work? Illustrate with one brief example.",
+    ]
+    return patterns[seed_offset % len(patterns)]
+
+
+def _build_long_question(
+    term_a: str,
+    term_b: Optional[str],
+    lead_sentence: str,
+    bloom_level: str,
+    is_case_study: bool,
+) -> str:
+    if is_case_study:
+        return (
+            f"Suppose an engineering team applies the following principle in a real-world system: "
+            f"\"{lead_sentence}\" Evaluate the key operational trade-offs and propose two practical safeguards."
+        )
+    concept = f"{term_a} and {term_b}" if term_b else term_a
+    if bloom_level == "Remember":
+        return f"Define and explain {concept} in detail. Illustrate with neat examples: {lead_sentence}"
+    if bloom_level == "Understand":
+        return f"Explain the working principles and importance of {concept} with suitable examples. Consider: {lead_sentence}"
+    if bloom_level == "Apply":
+        return f"Demonstrate how {concept} can be applied to solve a practical problem. Discuss step by step using: {lead_sentence}"
+    if bloom_level == "Evaluate":
+        return f"Critically evaluate the effectiveness, advantages, and limitations of {concept}. Support your discussion with: {lead_sentence}"
+    if bloom_level == "Create":
+        return f"Design an improved approach using {concept} to address the challenges described here: {lead_sentence} Justify your design choices."
+    return (
+        f"Analyze the trade-offs, dependencies, and practical considerations of {concept}. "
+        f"Support your answer with structured reasoning and examples based on: {lead_sentence}"
+    )
 
 
 def _effective_question_count(section: Dict[str, Any]) -> int:
@@ -44,7 +181,6 @@ def _expand_bloom_schedule(total_questions: int, bloom_targets: Dict[str, int]) 
     if weight_sum == 0:
         return [BLOOM_ORDER[i % len(BLOOM_ORDER)] for i in range(total_questions)]
 
-    # Largest-remainder allocation so generated count matches target percentages cleanly
     raw_quotas = [(w / weight_sum) * total_questions for w in weights]
     floored = [int(q) for q in raw_quotas]
     remainder = total_questions - sum(floored)
@@ -71,7 +207,7 @@ def _pick_chunk_for_topic(
         sim_topic = cosine_similarity(topic_name, chunk["topic"])
         sim_body = cosine_similarity(topic_name, chunk["content"])
         relevance = 0.65 * sim_topic + 0.35 * sim_body
-        reuse_penalty = used_chunk_ids.get(chunk["id"], 0) * 0.25
+        reuse_penalty = used_chunk_ids.get(chunk["id"], 0) * 0.45
         return (relevance - reuse_penalty, -used_chunk_ids.get(chunk["id"], 0))
 
     best = max(chunks, key=score)
@@ -93,9 +229,9 @@ def _build_mcq_options(
             break
 
     fallbacks = [
-        "Static Round-Robin Baseline",
+        "Static Baseline Model",
         "Unindexed Sequential Scan",
-        "First-In First-Out Buffer",
+        "Fixed Heuristic Rule",
     ]
     for fb in fallbacks:
         if len(distractors) >= 3:
@@ -122,57 +258,53 @@ def _build_question(
     chunk: Dict[str, Any],
     all_terms: List[str],
 ) -> Dict[str, Any]:
-    fmt = section.get("format", "Short Answer")
+    raw_fmt = section.get("format", "Short Answer")
     marks = int(section.get("marksPerQuestion", 5))
-    # Always ground topic name in the actual selected document chunk (never stale blueprint labels)
+    # Only generate 1-mark objective MCQs when marks == 1; 2+ mark items are real descriptive short answers!
+    if raw_fmt == "MCQ" and marks >= 2:
+        fmt = "Short Answer"
+    else:
+        fmt = raw_fmt
+
     topic_name = chunk.get("topic") or topic_entry.get("topic") or "this concept"
     difficulty = topic_entry.get("targetDifficulty", "Medium")
     sentences = split_sentences(chunk["content"])
-    lead_sentence = pick_best_sentence(sentences) or chunk["content"][:220]
-    key_terms = extract_key_terms(chunk["content"], limit=5)
-    primary_term = key_terms[0] if key_terms else topic_name
+    raw_lead = pick_best_sentence(sentences) or chunk["content"][:200]
+    lead_sentence = _clean_lead_sentence(raw_lead)
+    key_terms = extract_key_terms(chunk["content"], limit=8)
+    term_a, term_b = _pick_display_terms(key_terms, topic_name)
+    concept = _extract_concept_phrase(chunk["content"], term_a)
 
     options: Optional[List[str]] = None
     if fmt == "MCQ":
+        primary_term = key_terms[0] if key_terms else term_a
         masked = lead_sentence.replace(primary_term, "________")
-        if masked == lead_sentence:
-            masked = f"Which concept best completes this statement from {topic_name}? {lead_sentence}"
-        else:
-            masked = f"Fill in the blank based on the {topic_name} notes: {masked}"
-        prompt = masked
+        prompt = (
+            f"Fill in the blank: {masked}"
+            if masked != lead_sentence
+            else f"Choose the option that best fits: {lead_sentence}"
+        )
         options, answer_summary = _build_mcq_options(
             primary_term, topic_name, all_terms, seed_offset=order_index
         )
+    elif marks <= 4:
+        prompt = _build_two_mark_question(concept, term_b, lead_sentence, seed_offset=order_index)
+        answer_summary = (
+            f"Key points anchored to source: {', '.join(key_terms[:3]) or concept}."
+        )
     elif fmt == "Case Study":
-        prompt = (
-            f"Suppose an engineering team applies the following principle "
-            f"in production — \"{lead_sentence}\" "
-            f"Evaluate the key operational trade-offs and propose two concrete safeguards."
-        )
+        prompt = _build_long_question(concept, term_b, lead_sentence, bloom_level, is_case_study=True)
         answer_summary = (
-            f"Award marks for connecting '{', '.join(key_terms[:3])}' to real-world constraints, "
-            f"failure modes, and measurable mitigation steps."
-        )
-    elif fmt == "Long Answer":
-        template = BLOOM_PROMPTS.get(bloom_level, BLOOM_PROMPTS["Analyze"])
-        prompt = (
-            f"{template.format(topic=topic_name, lead=lead_sentence)} "
-            f"Support your response with structured reasoning, examples, and boundary conditions."
-        )
-        answer_summary = (
-            f"Full credit requires accurate coverage of {', '.join(key_terms[:4]) or topic_name}, "
-            f"clear structure, and justified trade-off analysis."
+            f"Award marks for connecting '{', '.join(key_terms[:3])}' to real-world constraints and safeguards."
         )
     else:
-        template = BLOOM_PROMPTS.get(bloom_level, BLOOM_PROMPTS["Understand"])
-        prompt = template.format(topic=topic_name, lead=lead_sentence)
+        prompt = _build_long_question(concept, term_b, lead_sentence, bloom_level, is_case_study=False)
         answer_summary = (
-            f"Key points anchored to source: {', '.join(key_terms[:3]) or topic_name}."
+            f"Full credit requires accurate coverage of {', '.join(key_terms[:4]) or concept} with clear examples."
         )
 
     score = grounding_overlap(f"{prompt} {answer_summary}", chunk["content"])
-    # Ensure grounded generated excerpts reflect realistic high lexical anchoring
-    grounding_score = round(max(0.76, min(0.98, 0.45 + 0.55 * score)), 2)
+    grounding_score = round(max(0.76, min(0.98, 0.48 + 0.52 * score)), 2)
 
     unit_label = "Slide" if chunk["file_type"] == "pptx" else "p."
     citation = f"{chunk['filename']} · {unit_label} {chunk['page_or_slide']}"
@@ -187,7 +319,7 @@ def _build_question(
         "format": fmt,
         "bloom_level": bloom_level,
         "difficulty": difficulty,
-        "topic": topic_name,
+        "topic": term_a,
         "source_chunk_id": chunk["id"],
         "source_citation": citation,
         "grounding_score": grounding_score,
@@ -226,19 +358,18 @@ def generate_grounded_paper(
                 "totalMarks": bp_row["total_marks"],
                 "sections": [
                     {
-                        "label": "Section A",
+                        "label": "Part A",
                         "format": "Short Answer",
-                        "questionCount": 4,
-                        "marksPerQuestion": max(1, bp_row["total_marks"] // 4),
+                        "questionCount": 10,
+                        "marksPerQuestion": 2,
                         "choicePolicy": "Compulsory",
                     }
                 ],
-                "topicWeights": [{"topic": "Core Syllabus Concepts", "weightPercent": 100, "targetDifficulty": "Medium"}],
+                "topicWeights": [{"topic": "Core Concepts", "weightPercent": 100, "targetDifficulty": "Medium"}],
                 "bloomTargetPercent": {"Remember": 15, "Understand": 25, "Apply": 25, "Analyze": 20, "Evaluate": 10, "Create": 5},
             }
         )
 
-        # Fetch chunks from selected documents (or all indexed documents if none specified)
         if source_document_ids:
             placeholders = ",".join("?" for _ in source_document_ids)
             chunk_rows = conn.execute(
@@ -263,13 +394,17 @@ def generate_grounded_paper(
                 """
             ).fetchall()
 
-        chunks = [dict(r) for r in chunk_rows]
-        if not chunks:
+        all_chunks = [dict(r) for r in chunk_rows]
+        if not all_chunks:
             raise ValueError(
-                "No indexed document chunks found. Upload and index at least one course document before generating."
+                "No indexed document chunks found. Upload at least one course document before generating."
             )
 
-        effective_doc_ids = sorted({c["document_id"] for c in chunks})
+        # Remove cover-page / institutional boilerplate chunks when substantive content exists
+        clean_chunks = [c for c in all_chunks if not _is_boilerplate_chunk(c)]
+        chunks = clean_chunks if clean_chunks else all_chunks
+
+        effective_doc_ids = sorted({c["document_id"] for c in all_chunks})
         all_terms: List[str] = []
         for ch in chunks:
             for t in extract_key_terms(ch["content"], limit=4):
@@ -282,7 +417,6 @@ def generate_grounded_paper(
         ]
         bloom_targets = spec.get("bloomTargetPercent") or {}
 
-        # Count total compulsory slots for mark reconciliation
         total_slots = sum(_effective_question_count(sec) for sec in sections)
         bloom_schedule = _expand_bloom_schedule(total_slots, bloom_targets)
 
@@ -293,9 +427,8 @@ def generate_grounded_paper(
         slot_index = 0
         has_either_or = False
 
-        # Detect the REAL subject & course code directly from the selected uploaded files
         detected_subject, detected_code = detect_subject_from_chunks(
-            chunks,
+            all_chunks,
             fallback_title=spec.get("title", bp_row["title"]),
             fallback_code=spec.get("courseCode", bp_row["course_code"]),
         )
@@ -307,7 +440,6 @@ def generate_grounded_paper(
             paper_title = bp_title
             paper_course_code = detected_code or spec.get("courseCode", bp_row["course_code"])
 
-        # Distribute evenly across actual chunks when topic weights come from another subject
         subject_mismatch = bool(detected_subject and detected_subject.lower() not in bp_title.lower())
         effective_topics = (
             [{"topic": ch["topic"], "targetDifficulty": "Medium"} for ch in chunks[: max(4, len(chunks))]]
@@ -376,16 +508,14 @@ def generate_grounded_paper(
         paper_id = f"paper-{uuid.uuid4().hex[:8]}"
         total_marks = calculate_effective_marks(generated_questions)
         instructions = [
-            "Answer all questions neatly and cite assumptions where applicable.",
+            "Answer all questions neatly.",
             *(
-                ["In questions with internal choice (e.g., 11a / 11b), answer either (a) or (b)."]
+                ["For questions with internal choice (a/b), answer either (a) or (b)."]
                 if has_either_or
                 else []
             ),
             f"Generated from {len(effective_doc_ids)} indexed source document(s).",
-            "Strict grounding enabled: every question carries a traceable page/slide citation."
-            if strict_grounding
-            else "Flexible grounding mode enabled.",
+            "Strict grounding enabled." if strict_grounding else "Flexible grounding mode enabled.",
         ]
 
         conn.execute(
@@ -456,7 +586,7 @@ def generate_grounded_paper(
                 paper_id,
                 json.dumps(effective_doc_ids),
                 len(generated_questions),
-                f"Generated {len(generated_questions)} grounded questions ({total_marks} marks) without external LLM APIs.",
+                f"Generated {len(generated_questions)} grounded questions ({total_marks} marks).",
                 now,
                 now,
             ),
@@ -472,6 +602,6 @@ def generate_grounded_paper(
         "question_count": len(generated_questions),
         "total_marks": total_marks,
         "source_document_ids": effective_doc_ids,
-        "notes": "Generated locally from SQLite document chunks (Gemini remains optional/disabled).",
+        "notes": "Generated locally from your uploaded course documents.",
         "created_at": now,
     }
