@@ -135,6 +135,8 @@ export interface ProviderStatus {
   gemini_enabled: boolean;
   gemini_configured: boolean;
   gemini_model?: string | null;
+  embedding_model?: string | null;
+  google_features?: string[];
   note: string;
 }
 

@@ -27,7 +27,7 @@ def health_check() -> HealthResponse:
             endpoint=f"{settings.api_prefix}/documents",
             methods=["GET", "POST", "DELETE"],
             status="implemented",
-            note="Multipart PDF/DOCX/PPTX/TXT ingestion, chunk extraction, inspection, and deletion.",
+            note="Multipart PDF/DOCX/PPTX/TXT ingestion, Gemini OCR (scanned PDFs), semantic chunking, and google-embedding vectors.",
         ),
         EndpointStatus(
             endpoint=f"{settings.api_prefix}/blueprints",
@@ -45,19 +45,19 @@ def health_check() -> HealthResponse:
             endpoint=f"{settings.api_prefix}/generation",
             methods=["POST", "GET"],
             status="implemented",
-            note="Offline local source-grounded generator backed by SQLite chunks.",
+            note="Gemini 2.5 Flash + gemini-embedding-001 RAG generation with automatic local fallback.",
         ),
         EndpointStatus(
             endpoint=f"{settings.api_prefix}/validation",
             methods=["POST", "GET"],
             status="implemented",
-            note="Server-side mark sum, duplicate similarity, grounding, and Bloom checks + history.",
+            note="3-layer hallucination control (verbatim quote + embedding similarity + Gemini judge) & semantic dedup.",
         ),
         EndpointStatus(
             endpoint=f"{settings.api_prefix}/repair",
             methods=["POST", "GET"],
             status="implemented",
-            note="Targeted question repair, candidate suggestions, history, and auto re-validation.",
+            note="Failure-aware Gemini question repair, candidate suggestions, audit history, and auto re-validation.",
         ),
         EndpointStatus(
             endpoint=f"{settings.api_prefix}/export",

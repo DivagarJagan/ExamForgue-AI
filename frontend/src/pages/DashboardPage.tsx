@@ -102,7 +102,11 @@ export function DashboardPage({
                 <BookOpenCheck className="h-4 w-4" aria-hidden="true" />
               </div>
               <Badge variant="indigo">Official Overview</Badge>
-              <Badge variant="outline">v{health?.version ?? '1.0.0'}</Badge>
+              <Badge variant={health?.provider?.gemini_configured ? 'success' : 'outline'}>
+                {health?.provider?.gemini_configured
+                  ? `Powered by ${health.provider.gemini_model ?? 'Gemini'}`
+                  : `v${health?.version ?? '2.0.0'}`}
+              </Badge>
             </div>
             <h1 className="text-[28px] sm:text-[32px] font-semibold tracking-[-0.025em] leading-[1.15] text-ink">
               ExamForge AI — Question Paper Generator

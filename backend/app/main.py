@@ -35,10 +35,11 @@ def create_app() -> FastAPI:
         title=settings.app_name,
         version=settings.app_version,
         description=(
-            "Complete ExamForge AI API (Stage 3) — document ingestion & chunking, "
-            "SQLite blueprint persistence, offline local source-grounded paper generation, "
-            "automated quality validation, targeted repair & re-validation loops, "
-            "and downloadable PDF/DOCX/JSON/CSV exports."
+            "ExamForge AI v2.0 — Google Gemini 2.5 Flash & gemini-embedding-001 powered "
+            "question paper generator with multimodal OCR, semantic chunking, 3-layer "
+            "hallucination control, semantic paraphrase duplicate detection, failure-aware "
+            "auto-repair, and clean PDF/DOCX/JSON/CSV exports. Automatically falls back "
+            "to the local deterministic engine when GEMINI_API_KEY is unset."
         ),
         lifespan=lifespan,
     )

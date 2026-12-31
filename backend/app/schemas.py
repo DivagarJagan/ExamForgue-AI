@@ -9,6 +9,7 @@ class DatabaseHealth(BaseModel):
     schema_version: str
     document_records: int
     chunk_records: int = 0
+    embedded_chunks: int = 0
     blueprint_records: int = 0
     paper_records: int = 0
     validation_records: int = 0
@@ -21,6 +22,8 @@ class ProviderStatus(BaseModel):
     gemini_enabled: bool
     gemini_configured: bool
     gemini_model: Optional[str] = None
+    embedding_model: Optional[str] = None
+    google_features: List[str] = Field(default_factory=list)
     note: str
 
 
@@ -66,6 +69,7 @@ class DocumentChunkOut(BaseModel):
     topic: str
     content: str
     token_estimate: int
+    chunking_method: str = "rule_based"
     created_at: str
 
 

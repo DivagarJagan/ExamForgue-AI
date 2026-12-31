@@ -5,6 +5,13 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.database import get_db_connection
+from app.services.google_ai import (
+    embed_texts,
+    generate_questions_with_gemini,
+    is_google_ai_available,
+    vector_cosine_similarity,
+    verify_verbatim_quote,
+)
 from app.services.subject_detector import detect_subject_from_chunks
 from app.services.text_utils import (
     calculate_effective_marks,
@@ -375,7 +382,7 @@ def generate_grounded_paper(
             chunk_rows = conn.execute(
                 f"""
                 SELECT c.id, c.document_id, c.page_or_slide, c.topic, c.content,
-                       d.filename, d.file_type
+                       c.embedding_json, d.filename, d.file_type
                 FROM document_chunks c
                 JOIN documents d ON d.id = c.document_id
                 WHERE c.document_id IN ({placeholders})
@@ -387,7 +394,7 @@ def generate_grounded_paper(
             chunk_rows = conn.execute(
                 """
                 SELECT c.id, c.document_id, c.page_or_slide, c.topic, c.content,
-                       d.filename, d.file_type
+                       c.embedding_json, d.filename, d.file_type
                 FROM document_chunks c
                 JOIN documents d ON d.id = c.document_id
                 ORDER BY d.uploaded_at DESC, c.chunk_index ASC
@@ -447,6 +454,34 @@ def generate_grounded_paper(
             else topic_weights
         )
 
+        use_gemini = is_google_ai_available()
+        active_provider = "local_grounded_engine"
+        chunk_by_id = {c["id"]: c for c in chunks}
+        for c in chunks:
+            raw_emb = c.get("embedding_json")
+            c["_embedding"] = json.loads(raw_emb) if raw_emb else None
+
+        # Precompute query embeddings for Google RAG chunk retrieval if Gemini is configured
+        topic_vecs: Dict[str, Optional[List[float]]] = {}
+        if use_gemini:
+            unique_topic_names = list(dict.fromkeys(t.get("topic", "") for t in effective_topics if t.get("topic")))
+            if unique_topic_names:
+                vecs = embed_texts(unique_topic_names)
+                if vecs and len(vecs) == len(unique_topic_names):
+                    topic_vecs = dict(zip(unique_topic_names, vecs))
+
+        def pick_rag_chunk(topic_name: str) -> Dict[str, Any]:
+            q_vec = topic_vecs.get(topic_name)
+            if q_vec:
+                def rag_score(ch: Dict[str, Any]) -> Tuple[float, int]:
+                    sim = vector_cosine_similarity(q_vec, ch.get("_embedding"))
+                    base = sim if sim is not None else cosine_similarity(topic_name, f"{ch['topic']} {ch['content']}")
+                    return (base - used_chunk_ids.get(ch["id"], 0) * 0.35, -used_chunk_ids.get(ch["id"], 0))
+                best = max(chunks, key=rag_score)
+                used_chunk_ids[best["id"]] = used_chunk_ids.get(best["id"], 0) + 1
+                return best
+            return _pick_chunk_for_topic(topic_name, chunks, used_chunk_ids)
+
         for sec in sections:
             policy = sec.get("choicePolicy", "Compulsory")
             is_either_or = policy == "Either/Or (a or b)"
@@ -454,56 +489,114 @@ def generate_grounded_paper(
             if is_either_or:
                 has_either_or = True
 
+            # Plan every slot for this section first so Gemini generates the whole section cohesively
+            planned_slots: List[Dict[str, Any]] = []
             for _ in range(count):
                 topic_a = effective_topics[slot_index % len(effective_topics)]
                 bloom_a = bloom_schedule[slot_index] if slot_index < len(bloom_schedule) else "Understand"
 
                 if is_either_or:
-                    chunk_a = _pick_chunk_for_topic(topic_a.get("topic", ""), chunks, used_chunk_ids)
-                    generated_questions.append(
-                        _build_question(
-                            order_index=order_index,
-                            q_number=f"{display_num}a",
-                            section=sec,
-                            topic_entry=topic_a,
-                            bloom_level=bloom_a,
-                            chunk=chunk_a,
-                            all_terms=all_terms,
-                        )
-                    )
-                    order_index += 1
-
+                    chunk_a = pick_rag_chunk(topic_a.get("topic", ""))
+                    planned_slots.append({
+                        "number": f"{display_num}a",
+                        "topic_entry": topic_a,
+                        "bloom_level": bloom_a,
+                        "chunk": chunk_a,
+                        "preferred_chunk_id": chunk_a["id"],
+                        "avoid_note": "",
+                    })
                     topic_b = effective_topics[(slot_index + 1) % len(effective_topics)]
-                    chunk_b = _pick_chunk_for_topic(topic_b.get("topic", ""), chunks, used_chunk_ids)
-                    generated_questions.append(
-                        _build_question(
-                            order_index=order_index,
-                            q_number=f"{display_num}b",
-                            section=sec,
-                            topic_entry=topic_b,
-                            bloom_level=bloom_a,
-                            chunk=chunk_b,
-                            all_terms=all_terms,
-                        )
-                    )
-                    order_index += 1
+                    chunk_b = pick_rag_chunk(topic_b.get("topic", ""))
+                    planned_slots.append({
+                        "number": f"{display_num}b",
+                        "topic_entry": topic_b,
+                        "bloom_level": bloom_a,
+                        "chunk": chunk_b,
+                        "preferred_chunk_id": chunk_b["id"],
+                        "avoid_note": f"Must test a different concept than {display_num}a ({chunk_a['topic']})",
+                    })
                 else:
-                    chunk = _pick_chunk_for_topic(topic_a.get("topic", ""), chunks, used_chunk_ids)
-                    generated_questions.append(
-                        _build_question(
-                            order_index=order_index,
-                            q_number=str(display_num),
-                            section=sec,
-                            topic_entry=topic_a,
-                            bloom_level=bloom_a,
-                            chunk=chunk,
-                            all_terms=all_terms,
-                        )
-                    )
-                    order_index += 1
-
+                    chunk_a = pick_rag_chunk(topic_a.get("topic", ""))
+                    planned_slots.append({
+                        "number": str(display_num),
+                        "topic_entry": topic_a,
+                        "bloom_level": bloom_a,
+                        "chunk": chunk_a,
+                        "preferred_chunk_id": chunk_a["id"],
+                        "avoid_note": "",
+                    })
                 display_num += 1
                 slot_index += 1
+
+            # Attempt Google Gemini 2.5 Flash structured grounded generation for this section
+            gemini_items = None
+            if use_gemini:
+                gemini_items = generate_questions_with_gemini(
+                    subject_name=paper_title,
+                    section_label=sec.get("label", "Section A"),
+                    question_format=sec.get("format", "Short Answer"),
+                    marks_per_question=int(sec.get("marksPerQuestion", 2)),
+                    slot_specs=planned_slots,
+                    chunks=chunks,
+                )
+
+            if gemini_items:
+                active_provider = "google_gemini"
+                for slot, g_item in zip(planned_slots, gemini_items):
+                    cited_chunk = chunk_by_id.get(g_item.source_chunk_id) or slot["chunk"]
+                    quote_score = verify_verbatim_quote(g_item.source_quote, cited_chunk["content"])
+                    unit_label = "Slide" if cited_chunk["file_type"] == "pptx" else "p."
+                    citation = f"{cited_chunk['filename']} · {unit_label} {cited_chunk['page_or_slide']}"
+                    marks_val = int(sec.get("marksPerQuestion", 2))
+                    raw_fmt = sec.get("format", "Short Answer")
+                    effective_fmt = "Short Answer" if (raw_fmt == "MCQ" and marks_val >= 2) else raw_fmt
+                    grd_score = round(max(0.55, min(0.99, 0.55 * quote_score + 0.45 * grounding_overlap(g_item.prompt, cited_chunk["content"]))), 2)
+                    generated_questions.append({
+                        "id": f"q-{uuid.uuid4().hex[:8]}",
+                        "order_index": order_index,
+                        "section_label": sec.get("label", "Section A"),
+                        "number": slot["number"],
+                        "prompt": g_item.prompt.strip(),
+                        "marks": marks_val,
+                        "format": effective_fmt,
+                        "bloom_level": g_item.bloom_level,
+                        "difficulty": slot["topic_entry"].get("targetDifficulty", "Medium"),
+                        "topic": g_item.topic.strip() or cited_chunk["topic"],
+                        "source_chunk_id": cited_chunk["id"],
+                        "source_citation": citation,
+                        "source_quote": g_item.source_quote.strip(),
+                        "grounding_score": grd_score,
+                        "grounding_method": "gemini_quote_verified",
+                        "options": g_item.options if (effective_fmt == "MCQ" and marks_val == 1) else None,
+                        "answer_summary": g_item.answer_summary.strip(),
+                        "status": "verified" if quote_score >= 0.5 else "flagged",
+                        "issues": [] if quote_score >= 0.5 else [{
+                            "id": f"iss-qte-{slot['number']}",
+                            "severity": "warning",
+                            "code": "UNVERIFIED_QUOTE",
+                            "message": "Cited source quote could not be matched verbatim inside the source chunk.",
+                            "suggestion": "Run Validate or Auto-Repair to re-anchor this question.",
+                        }],
+                        "is_synthetic": False,
+                    })
+                    order_index += 1
+            else:
+                for slot in planned_slots:
+                    local_q = _build_question(
+                        order_index=order_index,
+                        q_number=slot["number"],
+                        section=sec,
+                        topic_entry=slot["topic_entry"],
+                        bloom_level=slot["bloom_level"],
+                        chunk=slot["chunk"],
+                        all_terms=all_terms,
+                    )
+                    local_q["source_quote"] = _clean_lead_sentence(
+                        pick_best_sentence(split_sentences(slot["chunk"]["content"])) or slot["chunk"]["content"][:160]
+                    )
+                    local_q["grounding_method"] = "lexical"
+                    generated_questions.append(local_q)
+                    order_index += 1
 
         paper_id = f"paper-{uuid.uuid4().hex[:8]}"
         total_marks = calculate_effective_marks(generated_questions)
@@ -524,7 +617,7 @@ def generate_grounded_paper(
                 id, blueprint_id, title, course_code, exam_date, duration_minutes,
                 total_marks, general_instructions_json, provider, source_document_ids_json,
                 is_synthetic, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'local_grounded_engine', ?, 0, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
             """,
             (
                 paper_id,
@@ -535,6 +628,7 @@ def generate_grounded_paper(
                 int(spec.get("durationMinutes", bp_row["duration_minutes"])),
                 total_marks,
                 json.dumps(instructions),
+                active_provider,
                 json.dumps(effective_doc_ids),
                 now,
                 now,
@@ -547,9 +641,9 @@ def generate_grounded_paper(
                 INSERT INTO paper_questions (
                     id, paper_id, order_index, section_label, number, prompt, marks,
                     format, bloom_level, difficulty, topic, source_chunk_id,
-                    source_citation, grounding_score, options_json, answer_summary,
-                    status, issues_json, is_synthetic
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+                    source_citation, source_quote, grounding_score, grounding_method,
+                    options_json, answer_summary, status, issues_json, is_synthetic
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
                 """,
                 (
                     q["id"],
@@ -565,7 +659,9 @@ def generate_grounded_paper(
                     q["topic"],
                     q["source_chunk_id"],
                     q["source_citation"],
+                    q.get("source_quote"),
                     q["grounding_score"],
+                    q.get("grounding_method", "lexical"),
                     json.dumps(q["options"]) if q["options"] is not None else None,
                     q["answer_summary"],
                     q["status"],
@@ -578,15 +674,16 @@ def generate_grounded_paper(
             INSERT INTO generation_jobs (
                 id, blueprint_id, paper_id, provider, status, source_document_ids_json,
                 question_count, notes, created_at, completed_at
-            ) VALUES (?, ?, ?, 'local_grounded_engine', 'completed', ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, 'completed', ?, ?, ?, ?, ?)
             """,
             (
                 job_id,
                 blueprint_id,
                 paper_id,
+                active_provider,
                 json.dumps(effective_doc_ids),
                 len(generated_questions),
-                f"Generated {len(generated_questions)} grounded questions ({total_marks} marks).",
+                f"Generated {len(generated_questions)} grounded questions ({total_marks} marks) via {active_provider}.",
                 now,
                 now,
             ),
@@ -596,12 +693,16 @@ def generate_grounded_paper(
     return {
         "job_id": job_id,
         "status": "completed",
-        "provider": "local_grounded_engine",
+        "provider": active_provider,
         "paper_id": paper_id,
         "blueprint_id": blueprint_id,
         "question_count": len(generated_questions),
         "total_marks": total_marks,
         "source_document_ids": effective_doc_ids,
-        "notes": "Generated locally from your uploaded course documents.",
+        "notes": (
+            "Generated with Google Gemini 2.5 Flash + gemini-embedding-001 RAG grounding."
+            if active_provider == "google_gemini"
+            else "Generated with local fallback engine (configure GEMINI_API_KEY to enable Google Gemini)."
+        ),
         "created_at": now,
     }

@@ -11,11 +11,11 @@ def test_health_endpoint_stage3_complete():
         assert response.status_code == 200
         body = response.json()
         assert body["status"] == "ok"
-        assert body["stage"] == "stage-3-complete"
+        assert body["stage"] == "google-ai-rag-ready"
         assert body["database"]["connected"] is True
-        assert body["database"]["schema_version"] == "3.0.0"
+        assert body["database"]["schema_version"] == "4.0.0"
         assert body["database"]["chunk_records"] >= 1
-        assert body["provider"]["active_provider"] == "local_grounded_engine"
+        assert body["provider"]["active_provider"] in {"local_grounded_engine", "google_gemini"}
         assert all(ep["status"] == "implemented" for ep in body["endpoints"])
 
 
@@ -113,7 +113,7 @@ def test_full_generation_validation_repair_and_export_lifecycle():
         )
         assert gen_res.status_code == 201, gen_res.text
         gen = gen_res.json()
-        assert gen["provider"] == "local_grounded_engine"
+        assert gen["provider"] in {"local_grounded_engine", "google_gemini"}
         assert gen["question_count"] == 5
         assert gen["total_marks"] == 24
         paper_id = gen["paper_id"]

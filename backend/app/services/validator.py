@@ -4,6 +4,13 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from app.database import get_db_connection
+from app.services.google_ai import (
+    embed_texts,
+    is_google_ai_available,
+    judge_grounding_with_gemini,
+    vector_cosine_similarity,
+    verify_verbatim_quote,
+)
 from app.services.text_utils import (
     calculate_effective_marks,
     cosine_similarity,
@@ -42,16 +49,26 @@ def validate_paper_in_db(
         ).fetchall()
         questions = [dict(r) for r in q_rows]
 
-        # Preload referenced chunks for grounding verification
+        # Preload referenced chunks + stored Google embeddings for grounding verification
         chunk_ids = [q["source_chunk_id"] for q in questions if q["source_chunk_id"]]
         chunk_map: Dict[str, str] = {}
+        chunk_emb_map: Dict[str, Optional[List[float]]] = {}
         if chunk_ids:
             placeholders = ",".join("?" for _ in chunk_ids)
             c_rows = conn.execute(
-                f"SELECT id, content FROM document_chunks WHERE id IN ({placeholders})",
+                f"SELECT id, content, embedding_json FROM document_chunks WHERE id IN ({placeholders})",
                 chunk_ids,
             ).fetchall()
             chunk_map = {r["id"]: r["content"] for r in c_rows}
+            chunk_emb_map = {
+                r["id"]: (json.loads(r["embedding_json"]) if r["embedding_json"] else None)
+                for r in c_rows
+            }
+
+        # Optional Google gemini-embedding-001 embeddings for semantic duplicate & grounding checks
+        q_embeddings: Optional[List[List[float]]] = None
+        if is_google_ai_available() and questions:
+            q_embeddings = embed_texts([f"{q['prompt']} {q['answer_summary']}" for q in questions])
 
         issues_by_q: Dict[str, List[Dict[str, str]]] = {q["id"]: [] for q in questions}
         checks: List[Dict[str, Any]] = []
@@ -76,15 +93,22 @@ def validate_paper_in_db(
                 }
             )
 
-        # 2. Duplicate / near-duplicate detection
+        # 2. Duplicate / near-duplicate detection (Semantic Google Embeddings + lexical)
         if check_duplicates:
+            used_semantic_dup = q_embeddings is not None and len(q_embeddings) == len(questions)
+            dup_threshold = 0.86 if used_semantic_dup else 0.72
             for i in range(len(questions)):
                 for j in range(i + 1, len(questions)):
                     qa, qb = questions[i], questions[j]
                     jac = jaccard_similarity(qa["prompt"], qb["prompt"])
                     cos = cosine_similarity(qa["prompt"], qb["prompt"])
-                    combined = round(max(jac, cos), 2)
-                    if combined >= 0.72:
+                    combined = max(jac, cos)
+                    if used_semantic_dup and q_embeddings is not None:
+                        vec_sim = vector_cosine_similarity(q_embeddings[i], q_embeddings[j])
+                        if vec_sim is not None:
+                            combined = max(combined, vec_sim)
+                    combined = round(combined, 2)
+                    if combined >= dup_threshold:
                         duplicate_pairs.append(
                             {
                                 "question_a_id": qa["id"],
@@ -99,37 +123,106 @@ def validate_paper_in_db(
                                 "id": f"iss-dup-{qa['number']}-{qb['number']}",
                                 "severity": "warning",
                                 "code": "NEAR_DUPLICATE",
-                                "message": f"Similarity {int(combined * 100)}% with Question {qa['number']}.",
+                                "message": f"{'Semantic' if used_semantic_dup else 'Lexical'} similarity {int(combined * 100)}% with Question {qa['number']}.",
                                 "suggestion": "Replace with a distinct concept or ask from a higher Bloom level.",
                             }
                         )
             checks.append(
                 {
                     "id": "val-duplicates",
-                    "label": "Duplicate question detection",
+                    "label": "Semantic duplicate detection" if used_semantic_dup else "Duplicate question detection",
                     "passed": len(duplicate_pairs) == 0,
                     "severity": "warning",
                     "detail": (
-                        "No near-duplicate question stems detected (threshold 72%)."
+                        f"No near-duplicate stems detected ({'Google gemini-embedding-001' if used_semantic_dup else 'lexical'}, threshold {int(dup_threshold * 100)}%)."
                         if not duplicate_pairs
-                        else f"Detected {len(duplicate_pairs)} near-duplicate pair(s) above 72% similarity."
+                        else f"Detected {len(duplicate_pairs)} near-duplicate pair(s) above {int(dup_threshold * 100)}% similarity."
                     ),
                 }
             )
 
-        # 3. Source grounding audit
+        # 3. 3-Layer Hallucination Control & Source Grounding Audit
+        #    Layer A: Verbatim source_quote verification
+        #    Layer B: Google gemini-embedding-001 cosine grounding score
+        #    Layer C: Gemini 2.5 Flash LLM-as-a-Judge entailment check
+        judge_items = [
+            {
+                "id": q["id"],
+                "marks": q["marks"],
+                "bloom_level": q["bloom_level"],
+                "prompt": q["prompt"],
+                "answer_summary": q["answer_summary"],
+                "source_content": chunk_map.get(q["source_chunk_id"] or "", ""),
+            }
+            for q in questions
+            if chunk_map.get(q["source_chunk_id"] or "")
+        ]
+        judge_verdicts = judge_grounding_with_gemini(judge_items) if judge_items else None
+
         low_grounding_count = 0
+        hallucination_count = 0
         grounding_scores: List[float] = []
-        for q in questions:
+        verification_mode = "3_layer_google_gemini" if judge_verdicts else (
+            "2_layer_google_embeddings" if q_embeddings else "lexical_local"
+        )
+        for idx, q in enumerate(questions):
             chunk_text = chunk_map.get(q["source_chunk_id"] or "")
-            if chunk_text:
+            verdict = judge_verdicts.get(q["id"]) if judge_verdicts else None
+            quote_score = verify_verbatim_quote(q.get("source_quote"), chunk_text) if (chunk_text and q.get("source_quote")) else None
+            vec_grd = (
+                vector_cosine_similarity(q_embeddings[idx], chunk_emb_map.get(q["source_chunk_id"] or ""))
+                if (q_embeddings and idx < len(q_embeddings) and q["source_chunk_id"])
+                else None
+            )
+
+            if verdict is not None:
+                recomputed = round(
+                    max(0.0, min(1.0, 0.55 * verdict.grounding_score + 0.45 * (vec_grd if vec_grd is not None else float(q["grounding_score"])))),
+                    2,
+                )
+                if verdict.has_hallucination or not verdict.is_grounded:
+                    hallucination_count += 1
+                    issues_by_q[q["id"]].append(
+                        {
+                            "id": f"iss-hal-{q['number']}",
+                            "severity": "error",
+                            "code": "HALLUCINATION_RISK",
+                            "message": verdict.issue_summary or "Gemini Judge detected unsupported content outside the cited passage.",
+                            "suggestion": "Click Auto-Repair to regenerate strictly from the source passage.",
+                        }
+                    )
+                if not verdict.bloom_matches:
+                    issues_by_q[q["id"]].append(
+                        {
+                            "id": f"iss-blm-{q['number']}",
+                            "severity": "info",
+                            "code": "BLOOM_DRIFT",
+                            "message": verdict.issue_summary or f"Wording may not match claimed Bloom level ({q['bloom_level']}).",
+                            "suggestion": "Revise the action verb or repair the question.",
+                        }
+                    )
+            elif chunk_text:
                 raw_overlap = grounding_overlap(f"{q['prompt']} {q['answer_summary']}", chunk_text)
-                # Blend stored score with live lexical verification
-                recomputed = round(max(float(q["grounding_score"]), min(0.98, 0.45 + 0.55 * raw_overlap)), 2)
+                lexical_score = max(float(q["grounding_score"]), min(0.98, 0.45 + 0.55 * raw_overlap))
+                if vec_grd is not None:
+                    recomputed = round(0.55 * vec_grd + 0.45 * lexical_score, 2)
+                else:
+                    recomputed = round(lexical_score, 2)
             else:
                 recomputed = float(q["grounding_score"])
-            grounding_scores.append(recomputed)
 
+            if quote_score is not None and quote_score < 0.45:
+                issues_by_q[q["id"]].append(
+                    {
+                        "id": f"iss-qte-{q['number']}",
+                        "severity": "warning",
+                        "code": "UNVERIFIED_QUOTE",
+                        "message": "Cited verbatim quote could not be confirmed inside the source passage.",
+                        "suggestion": "Re-anchor this question to an indexed passage via Auto-Repair.",
+                    }
+                )
+
+            grounding_scores.append(recomputed)
             if recomputed < 0.75:
                 low_grounding_count += 1
                 issues_by_q[q["id"]].append(
@@ -146,11 +239,12 @@ def validate_paper_in_db(
         checks.append(
             {
                 "id": "val-grounding",
-                "label": "Source grounding verification",
-                "passed": mean_grounding >= 0.80 and low_grounding_count == 0,
-                "severity": "warning",
+                "label": "Hallucination & grounding audit",
+                "passed": mean_grounding >= 0.80 and low_grounding_count == 0 and hallucination_count == 0,
+                "severity": "error" if hallucination_count > 0 else "warning",
                 "detail": (
-                    f"Mean grounding score is {int(mean_grounding * 100)}% with {low_grounding_count} flagged item(s)."
+                    f"Mode: {verification_mode.replace('_', ' ')} · Mean grounding {int(mean_grounding * 100)}% · "
+                    f"{hallucination_count} hallucination flag(s), {low_grounding_count} low-grounding item(s)."
                 ),
             }
         )

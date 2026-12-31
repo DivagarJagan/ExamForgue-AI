@@ -9,8 +9,8 @@ class Settings(BaseSettings):
     """Application settings loaded from environment variables."""
 
     app_name: str = "ExamForge AI API"
-    app_version: str = "1.0.0"
-    app_stage: str = "stage-3-complete"
+    app_version: str = "2.0.0"
+    app_stage: str = "google-ai-rag-ready"
     environment: str = "development"
     api_prefix: str = "/api/v1"
 
@@ -24,10 +24,30 @@ class Settings(BaseSettings):
     enable_synthetic_seed: bool = True
     log_level: str = "INFO"
 
-    # Optional external LLM provider (disabled by default; no secrets bundled).
-    gemini_integration_enabled: bool = False
+    # --- Google AI (Gemini API via official google-genai SDK) ---
+    # Set GEMINI_API_KEY in `.env` (or Render Environment Variables) to activate:
+    #   • Gemini 2.5 Flash multimodal PDF OCR (for scanned PDFs)
+    #   • Gemini 2.5 Flash semantic topic-aware chunking
+    #   • Google gemini-embedding-001 (768-dim) vector embeddings & RAG retrieval
+    #   • Gemini 2.5 Flash structured question generation with mandatory source quotes
+    #   • 3-layer hallucination control (verbatim quote + embedding similarity + LLM judge)
+    #   • Semantic paraphrase duplicate detection + targeted auto-repair
+    # Automatically falls back to the local engine if GEMINI_API_KEY is unset or unavailable.
+    gemini_integration_enabled: bool = True
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-2.0-flash"
+    gemini_model: str = "gemini-2.5-flash"
+    gemini_embedding_model: str = "gemini-embedding-001"
+    gemini_embedding_dimensions: int = 768
+    gemini_request_timeout_s: float = 45.0
+    gemini_max_retries: int = 2
+    gemini_use_semantic_chunking: bool = True
+    gemini_use_hallucination_judge: bool = True
+    gemini_use_multimodal_ocr: bool = True
+
+    # Optional future Google Cloud Platform integrations (not required for free-tier runs)
+    gcp_project_id: str = ""
+    gcp_location: str = "us-central1"
+    gcs_bucket_name: str = ""
 
     model_config = SettingsConfigDict(
         env_file=(".env", "../.env"),
@@ -37,13 +57,16 @@ class Settings(BaseSettings):
     )
 
     @property
+    def gemini_ready(self) -> bool:
+        return bool(self.gemini_integration_enabled and self.gemini_api_key.strip())
+
+    @property
     def cors_origin_list(self) -> List[str]:
         origins = [
             origin.strip().rstrip("/")
             for origin in self.cors_origins.split(",")
             if origin.strip()
         ]
-        # Ensure the live Render frontend origin is always permitted even if an older env var overrides defaults.
         required = "https://examforgue-ai-1ra1.onrender.com"
         if required not in origins and "*" not in origins:
             origins.append(required)

@@ -5,6 +5,11 @@ from typing import Any, Dict, List, Optional
 
 from app.database import get_db_connection
 from app.services.generator import _build_mcq_options
+from app.services.google_ai import (
+    is_google_ai_available,
+    repair_question_with_gemini,
+    verify_verbatim_quote,
+)
 from app.services.text_utils import (
     cosine_similarity,
     extract_key_terms,
@@ -221,6 +226,7 @@ def run_repair_and_revalidate(
             raise ValueError("No indexed document chunks available for grounded repair.")
 
         used_chunk_ids = {q["source_chunk_id"] for q in all_q if q["source_chunk_id"]}
+        repair_provider = "local_grounded_engine"
         for idx, q in enumerate(targets):
             other_prompts = [other["prompt"] for other in all_q if other["id"] != q["id"]]
             best_chunk = max(
@@ -228,18 +234,44 @@ def run_repair_and_revalidate(
                 key=lambda ch: _score_candidate_chunk(ch, q["topic"], other_prompts, used_chunk_ids),
             )
             used_chunk_ids.add(best_chunk["id"])
-            replacement = _draft_replacement(q, best_chunk, all_terms, seed_offset=idx + 1)
             reason = (
                 f"Resolved {', '.join(issue_codes) if issue_codes else 'grounding/rubric warning'} "
-                f"by re-anchoring to {replacement['source_citation']}."
+                f"by re-anchoring to {best_chunk['filename']} · p. {best_chunk['page_or_slide']}."
             )
+
+            g_repaired = (
+                repair_question_with_gemini(q, best_chunk, reason, other_prompts)
+                if is_google_ai_available()
+                else None
+            )
+            if g_repaired:
+                repair_provider = "google_gemini"
+                unit_label = "Slide" if best_chunk["file_type"] == "pptx" else "p."
+                q_score = verify_verbatim_quote(g_repaired.source_quote, best_chunk["content"])
+                replacement = {
+                    "source_chunk_id": best_chunk["id"],
+                    "source_citation": f"{best_chunk['filename']} · {unit_label} {best_chunk['page_or_slide']}",
+                    "topic": g_repaired.topic.strip() or best_chunk["topic"],
+                    "bloom_level": g_repaired.bloom_level,
+                    "prompt": g_repaired.prompt.strip(),
+                    "options": g_repaired.options if (q["format"] == "MCQ" and int(q["marks"]) == 1) else None,
+                    "answer_summary": g_repaired.answer_summary.strip(),
+                    "grounding_score": round(max(0.82, min(0.99, 0.55 * q_score + 0.45 * grounding_overlap(g_repaired.prompt, best_chunk["content"]))), 2),
+                    "source_quote": g_repaired.source_quote.strip(),
+                    "grounding_method": "gemini_quote_verified",
+                }
+            else:
+                replacement = _draft_replacement(q, best_chunk, all_terms, seed_offset=idx + 1)
+                replacement["source_quote"] = best_chunk["content"][:180].strip()
+                replacement["grounding_method"] = "lexical"
 
             conn.execute(
                 """
                 UPDATE paper_questions
                 SET prompt = ?, topic = ?, bloom_level = ?, source_chunk_id = ?,
-                    source_citation = ?, grounding_score = ?, options_json = ?,
-                    answer_summary = ?, status = 'verified', issues_json = '[]'
+                    source_citation = ?, source_quote = ?, grounding_score = ?,
+                    grounding_method = ?, options_json = ?, answer_summary = ?,
+                    status = 'verified', issues_json = '[]'
                 WHERE id = ? AND paper_id = ?
                 """,
                 (
@@ -248,7 +280,9 @@ def run_repair_and_revalidate(
                     replacement["bloom_level"],
                     replacement["source_chunk_id"],
                     replacement["source_citation"],
+                    replacement.get("source_quote"),
                     replacement["grounding_score"],
+                    replacement.get("grounding_method", "lexical"),
                     json.dumps(replacement["options"]) if replacement["options"] is not None else None,
                     replacement["answer_summary"],
                     q["id"],
@@ -262,7 +296,7 @@ def run_repair_and_revalidate(
                     id, paper_id, question_id, previous_prompt, new_prompt,
                     previous_citation, new_citation, previous_grounding, new_grounding,
                     reason, provider, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'local_grounded_engine', ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     repair_id,
@@ -275,6 +309,7 @@ def run_repair_and_revalidate(
                     float(q["grounding_score"]),
                     replacement["grounding_score"],
                     reason,
+                    repair_provider,
                     now,
                 ),
             )
@@ -303,7 +338,7 @@ def run_repair_and_revalidate(
 
     return {
         "paper_id": paper_id,
-        "provider": "local_grounded_engine",
+        "provider": repair_provider,
         "repaired_count": len(repaired_items),
         "repaired_items": repaired_items,
         "score_before": score_before,

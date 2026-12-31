@@ -1,3 +1,4 @@
+import json
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -145,8 +146,8 @@ async def upload_document(
                 """
                 INSERT INTO document_chunks (
                     id, document_id, chunk_index, page_or_slide, topic,
-                    content, token_estimate, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    content, token_estimate, embedding_json, chunking_method, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     chunk_id,
@@ -156,6 +157,8 @@ async def upload_document(
                     ch.topic,
                     ch.content,
                     ch.token_estimate,
+                    json.dumps(ch.embedding) if ch.embedding else None,
+                    ch.chunking_method,
                     now,
                 ),
             )
@@ -168,6 +171,7 @@ async def upload_document(
                     topic=ch.topic,
                     content=ch.content,
                     token_estimate=ch.token_estimate,
+                    chunking_method=ch.chunking_method,
                     created_at=now,
                 )
             )
@@ -216,7 +220,7 @@ def get_document_detail(document_id: str) -> DocumentDetailResponse:
         chunk_rows = conn.execute(
             """
             SELECT id, document_id, chunk_index, page_or_slide, topic,
-                   content, token_estimate, created_at
+                   content, token_estimate, chunking_method, created_at
             FROM document_chunks
             WHERE document_id = ?
             ORDER BY chunk_index ASC

@@ -13,6 +13,21 @@ An intelligent, offline-first academic SaaS platform for course document ingesti
 
 ---
 
+## Google AI Stack (v2.0)
+
+Powered by the official **`google-genai`** Python SDK (with automatic local fallback when `GEMINI_API_KEY` is unset or rate-limited):
+
+- **Gemini 2.5 Flash Multimodal OCR** — Extracts text & tables from scanned/image-only PDFs automatically.
+- **Gemini 2.5 Flash Semantic Chunking** — Splits syllabi along coherent topic boundaries while stripping boilerplate headers.
+- **Google `gemini-embedding-001` (768-dim)** — Dense vector embeddings for RAG chunk retrieval, grounding similarity, and semantic paraphrase duplicate detection.
+- **Gemini 2.5 Flash Structured Outputs** — Enforces Pydantic JSON schemas with mandatory verbatim `source_quote` and `source_chunk_id` on every question.
+- **3-Layer Hallucination Control** — (1) Verbatim quote substring match, (2) Google embedding cosine grounding, (3) Gemini 2.5 Flash Entailment Judge (`temperature=0.0`).
+- **Gemini 2.5 Flash Auto-Repair** — Rewrites only flagged items with failure diagnostics and re-validates automatically.
+
+Full architecture details: [docs/GOOGLE_STACK_ARCHITECTURE.md](docs/GOOGLE_STACK_ARCHITECTURE.md).
+
+---
+
 ## Key Features
 
 - **Unified Upload & Download Page:** Upload course syllabi, lecture notes, or question banks (`PDF`, `DOCX` including embedded tables, `PPTX`, `TXT` up to `100 MB`), generate papers, and download instantly from one screen.

@@ -6,7 +6,7 @@ from typing import Generator
 
 from app.config import get_settings
 
-SCHEMA_VERSION = "3.0.0"
+SCHEMA_VERSION = "4.0.0"
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS schema_meta (
@@ -38,6 +38,8 @@ CREATE TABLE IF NOT EXISTS document_chunks (
     topic TEXT NOT NULL,
     content TEXT NOT NULL,
     token_estimate INTEGER NOT NULL,
+    embedding_json TEXT,
+    chunking_method TEXT NOT NULL DEFAULT 'rule_based',
     created_at TEXT NOT NULL,
     FOREIGN KEY (document_id) REFERENCES documents (id) ON DELETE CASCADE
 );
@@ -87,7 +89,9 @@ CREATE TABLE IF NOT EXISTS paper_questions (
     topic TEXT NOT NULL,
     source_chunk_id TEXT,
     source_citation TEXT NOT NULL,
+    source_quote TEXT,
     grounding_score REAL NOT NULL,
+    grounding_method TEXT NOT NULL DEFAULT 'lexical',
     options_json TEXT,
     answer_summary TEXT NOT NULL,
     status TEXT NOT NULL,
@@ -179,6 +183,19 @@ def _apply_lightweight_migrations(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE blueprints ADD COLUMN spec_json TEXT;")
     if not _column_exists(conn, "blueprints", "updated_at"):
         conn.execute("ALTER TABLE blueprints ADD COLUMN updated_at TEXT;")
+    # Schema v4 — Google Gemini semantic chunking, vector embeddings & grounding audit fields
+    if not _column_exists(conn, "document_chunks", "embedding_json"):
+        conn.execute("ALTER TABLE document_chunks ADD COLUMN embedding_json TEXT;")
+    if not _column_exists(conn, "document_chunks", "chunking_method"):
+        conn.execute(
+            "ALTER TABLE document_chunks ADD COLUMN chunking_method TEXT NOT NULL DEFAULT 'rule_based';"
+        )
+    if not _column_exists(conn, "paper_questions", "source_quote"):
+        conn.execute("ALTER TABLE paper_questions ADD COLUMN source_quote TEXT;")
+    if not _column_exists(conn, "paper_questions", "grounding_method"):
+        conn.execute(
+            "ALTER TABLE paper_questions ADD COLUMN grounding_method TEXT NOT NULL DEFAULT 'lexical';"
+        )
 
 
 def init_db() -> None:
@@ -229,6 +246,9 @@ def check_db_health() -> dict:
             ).fetchone()
             doc_count = conn.execute("SELECT COUNT(*) AS cnt FROM documents").fetchone()
             chunk_count = conn.execute("SELECT COUNT(*) AS cnt FROM document_chunks").fetchone()
+            embedded_count = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM document_chunks WHERE embedding_json IS NOT NULL"
+            ).fetchone()
             bp_count = conn.execute("SELECT COUNT(*) AS cnt FROM blueprints").fetchone()
             paper_count = conn.execute("SELECT COUNT(*) AS cnt FROM papers").fetchone()
             val_count = conn.execute("SELECT COUNT(*) AS cnt FROM validation_reports").fetchone()
@@ -239,6 +259,7 @@ def check_db_health() -> dict:
                 "schema_version": meta["value"] if meta else "unknown",
                 "document_records": int(doc_count["cnt"]) if doc_count else 0,
                 "chunk_records": int(chunk_count["cnt"]) if chunk_count else 0,
+                "embedded_chunks": int(embedded_count["cnt"]) if embedded_count else 0,
                 "blueprint_records": int(bp_count["cnt"]) if bp_count else 0,
                 "paper_records": int(paper_count["cnt"]) if paper_count else 0,
                 "validation_records": int(val_count["cnt"]) if val_count else 0,
